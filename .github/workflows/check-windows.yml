@@ -62,76 +62,12 @@ jobs:
           if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
             for ($i=0; $i -lt 5; $i++) {
               $offer=Start-Process $oldUpdater -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput offer.txt
-              if (!$offer.ExitCode -and (Get-Content offer.txt -Raw).Trim() -match '^SORISOMUN_UPDATE_V1\s+AVAILABLE\s+2\.0\.6
-          $app=$null
-          try {
-            $dir=(Get-ItemProperty $reg).InstallDir
-            $exe=Join-Path $dir 'SorisomunStudio.exe'
-            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
-            if ((Get-FileHash $exe).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'App mismatch' }
-            if ((Get-FileHash $updater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Updater mismatch' }
-            foreach($folder in 'DesktopDirectory','Programs') {
-              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
-              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
-            }
-            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
-            if ($v.ExitCode) { throw 'Signed feed rejected' }
-            if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
-              $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
-              if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
-              Write-Host 'Live update check passed'
-            }
-            $app=Start-Process $exe -PassThru
-            Start-Sleep -Seconds 8
-            $app.Refresh()
-            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
-            Write-Host "Opened $($app.MainWindowTitle)"
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
-            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
-          } finally {
-            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
-            Invoke-StudioMsi /x uninstall.log
-          }
-          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
-          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
-) { break }
+              if (!$offer.ExitCode -and (Get-Content offer.txt -Raw).Trim() -match '^SORISOMUN_UPDATE_V1\s+AVAILABLE\s+2\.0\.6$') { break }
               Start-Sleep -Seconds 6
             }
             if ($i -eq 5) { throw '2.0.5 did not detect 2.0.6' }
             $get=Start-Process $oldUpdater -ArgumentList @('--prepare','2.0.6') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput prepare.txt
-            if ($get.ExitCode -or (Get-Content prepare.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+PREPARED\s+2\.0\.6\s+[0-9a-f]{32}
-          $app=$null
-          try {
-            $dir=(Get-ItemProperty $reg).InstallDir
-            $exe=Join-Path $dir 'SorisomunStudio.exe'
-            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
-            if ((Get-FileHash $exe).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'App mismatch' }
-            if ((Get-FileHash $updater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Updater mismatch' }
-            foreach($folder in 'DesktopDirectory','Programs') {
-              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
-              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
-            }
-            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
-            if ($v.ExitCode) { throw 'Signed feed rejected' }
-            if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
-              $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
-              if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
-              Write-Host 'Live update check passed'
-            }
-            $app=Start-Process $exe -PassThru
-            Start-Sleep -Seconds 8
-            $app.Refresh()
-            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
-            Write-Host "Opened $($app.MainWindowTitle)"
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
-            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
-          } finally {
-            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
-            Invoke-StudioMsi /x uninstall.log
-          }
-          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
-          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
-) { throw 'Live 2.0.6 download failed' }
+            if ($get.ExitCode -or (Get-Content prepare.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+PREPARED\s+2\.0\.6\s+[0-9a-f]{32}$') { throw 'Live 2.0.6 download failed' }
             Write-Host 'Live 2.0.5 detected and downloaded 2.0.6'
           }
           Invoke-StudioMsi /i upgrade.log
