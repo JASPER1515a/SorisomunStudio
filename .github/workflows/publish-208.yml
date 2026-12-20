@@ -1,0 +1,147 @@
+name: Publish verified Studio 2.0.8
+on:
+  push:
+    branches: ['release/2.0.8']
+    paths: ['.github/workflows/publish-208.yml', 'assemble.py', 'Studio-2.0.8.delta.zip']
+permissions:
+  contents: read
+concurrency: sorisomun-studio-208-release
+jobs:
+  validate:
+    if: github.repository == 'JASPER1515a/SorisomunStudio'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Assemble release files and check SHA-256 against signed distribution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          gh release download v2.0.6 --repo "$env:GITHUB_REPOSITORY" -p 'SorisomunStudio-2.0.6-x64.msi' -O baseline.msi
+          if ($LASTEXITCODE) { throw 'Baseline MSI not available' }
+          gh release download v2.0.6 --repo "$env:GITHUB_REPOSITORY" -p 'default.html' -O baseline.html
+          if ($LASTEXITCODE) { throw 'Baseline manual not available' }
+          python -X utf8 assemble.py
+          if ($LASTEXITCODE) { throw 'Release file verification failed' }
+      - name: Test 2.0.6 upgrade, clean installation and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi=(Resolve-Path ./SorisomunStudio-2.0.8-x64.msi).Path
+          $reg='HKCU:\Software\SorisomunStudio\Installer'
+          function Invoke-StudioMsi([string]$action, [string]$log) {
+            $process=Start-Process msiexec.exe -ArgumentList @($action,('"' + $msi + '"'),'/qn','/norestart','/l*v',$log) -Wait -PassThru
+            if ($process.ExitCode -notin 0,3010) {
+              Select-String -Path $log -Pattern 'Return value 3|Error [0-9]{4}|LaunchConditions' -Context 6,1
+              throw "MSI failed with $($process.ExitCode)"
+            }
+          }
+          $targetMsi=$msi
+          $msi=(Resolve-Path ./baseline.msi).Path
+          Invoke-StudioMsi /i baseline.log
+          $oldUpdater=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.Update.exe'
+          if ((Get-FileHash $oldUpdater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Baseline helper mismatch' }
+          $msi=$targetMsi
+          $verify=Start-Process $oldUpdater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -Wait -PassThru
+          if ($verify.ExitCode) { throw '2.0.6 rejected the 2.0.8 package' }
+          Invoke-StudioMsi /i upgrade.log
+          if ((Get-FileHash $oldUpdater).Hash -ne 'b4890a4896aae246b0744442fcfc14d97d6eb3ae73fdda4fc9c990fa9dcfb04e') { throw 'Upgrade did not replace updater' }
+          $upgraded=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.exe'
+          if ((Get-FileHash $upgraded).Hash -ne 'a9d182378de3360ce68bccd9bb4ec8b298ad0c0d522c2e3b4d229eaa97abb818') { throw 'Upgrade did not replace app' }
+          Write-Host 'Verified upgrade from 2.0.6 to 2.0.8'
+          Invoke-StudioMsi /x remove-upgrade.log
+          if ((Test-Path $upgraded) -or (Test-Path $oldUpdater) -or (Test-Path $reg)) { throw 'Upgrade removal incomplete' }
+          Invoke-StudioMsi /i install.log
+          $app=$null
+          try {
+            $dir=(Get-ItemProperty $reg).InstallDir
+            $exe=Join-Path $dir 'SorisomunStudio.exe'
+            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
+            if ((Get-FileHash $exe).Hash -ne 'a9d182378de3360ce68bccd9bb4ec8b298ad0c0d522c2e3b4d229eaa97abb818') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'b4890a4896aae246b0744442fcfc14d97d6eb3ae73fdda4fc9c990fa9dcfb04e') { throw 'Updater mismatch' }
+            foreach($folder in 'DesktopDirectory','Programs') {
+              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
+              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
+            }
+            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
+            if ($v.ExitCode) { throw 'Signed feed rejected' }
+            $app=Start-Process $exe -PassThru
+            $seen=Join-Path $env:LOCALAPPDATA 'SorisomunStudio\seen-release.txt'
+            for ($attempt=0; $attempt -lt 45; $attempt++) {
+              if ($app.HasExited -or ((Test-Path $seen) -and (Get-Content $seen -Raw -ErrorAction SilentlyContinue) -eq '2.0.8')) { break }
+              Start-Sleep -Seconds 1
+            }
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!(Test-Path $seen) -or (Get-Content $seen -Raw).Trim() -ne '2.0.8') { throw 'First launch release notes were not displayed' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
+            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-StudioMsi /x uninstall.log
+          }
+          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
+          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validated-distribution
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            SorisomunStudio-2.0.8-x64.msi
+            default.html
+            latest.txt
+  publish:
+    needs: validate
+    if: github.repository == 'JASPER1515a/SorisomunStudio' && github.ref == 'refs/heads/release/2.0.8'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validated-distribution
+      - name: Verify all distribution files before publishing
+        run: |
+          sha256sum -c <<'HASHES'
+          c55896306e6046eb8ea62d962616f54bf1cedfad0e0b7fb93d04dabd4b70bc94  SorisomunStudio-2.0.8-x64.msi
+          b8477f9d8ab99b8d2ba580ad3529d9d7760a010dc4d2d6cb69ab309c6eadcd2f  default.html
+          15cc74b1329f25c70a24cd68d690be82adb35451278a84d8e35878ffc4ea39fe  latest.txt
+          HASHES
+      - name: Publish version 2.0.8 only if the latest release is still 2.0.6
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            ## 소리소문 스튜디오 2.0.8
+            
+            Windows 10·11 64비트용입니다. 아래 **SorisomunStudio-2.0.8-x64.msi**를 실행하거나 기존 설치판에서 **업데이트 확인**을 누르세요. 작업 중인 프로젝트는 먼저 저장해 주세요.
+            
+            ### 자막 편집과 영상 출력
+            
+            - 한글처럼 높이가 큰 글자와 그림자가 미리보기, MP4, 투명 MOV에서 잘리는 문제를 고쳤습니다. 이미 출력한 영상은 프로젝트를 다시 열어 내보내세요.
+            - 자막 트랙의 빈 곳이나 블록 위 점선 띠에서 드래그하면 여러 자막이 선택됩니다. **Shift**를 누른 채 드래그하면 범위를 추가할 수 있습니다.
+            - 선택한 자막을 함께 옮겨도 길이와 간격이 유지됩니다. 기본 동작은 겹친 구간 덮어쓰기입니다. **Ctrl**을 누르고 놓으면 뒤쪽 자막이 밀리고, **Alt**를 누르고 놓으면 복제됩니다.
+            - **V** 선택, **C** 자르기, **N** 롤링 편집, **B** 리플 편집, **S** 스냅을 사용할 수 있습니다. **I**와 **O**는 내보내기 구간을 지정하고, **Alt+I**는 간주를 끊습니다.
+            
+            ### 업데이트 내역
+            
+            새로 설치하거나 업데이트한 뒤 처음 실행할 때만 변경 사항을 보여 드립니다. 상단 **통합 안내 → 업데이트 내역**에서 언제든지 다시 볼 수 있습니다.
+            
+            **default.html**은 내려받아 브라우저에서 여는 사용 설명서입니다. **latest.txt**는 자동 업데이트용 파일입니다.
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/releases/latest --jq .tag_name)" = v2.0.6
+          printf '%s\n' "$NOTES" > notes.md
+          gh release create v2.0.8 --repo "$GITHUB_REPOSITORY" --target 605e7879048009b8d5706e7af526cb316c1d6305 --latest \
+            --title '소리소문 스튜디오 2.0.8 · 자막 출력과 타임라인 편집 개선' --notes-file notes.md \
+            SorisomunStudio-2.0.8-x64.msi default.html latest.txt
