@@ -1,6 +1,6 @@
 # 소리소문 스튜디오
 
-악보, 음원, 가사를 한 창에서 영상으로 만듭니다. 작업 탭을 바꿔도 열어 둔 파일과 편집 내용이 유지됩니다.
+만들고 싶은 결과물에 맞춰 세 가지 도구 중 하나를 골라 쓰면 됩니다. 각 도구는 독립적으로 작동합니다. 파형만 필요하면 파형 생성부터, 가사 자막만 필요하면 자막 자동생성부터 바로 열어 보세요. 탭을 바꿔도 열어 둔 파일과 편집 내용은 유지됩니다.
 
 **[Windows 64비트 설치 파일 받기](https://github.com/JASPER1515a/SorisomunStudio/releases/latest)**　·　[업데이트 내역](https://github.com/JASPER1515a/SorisomunStudio/releases)　·　[오류 제보](https://github.com/JASPER1515a/SorisomunStudio/issues)
 
