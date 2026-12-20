@@ -1,15 +1,13 @@
 name: Windows installer check
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/check-windows.yml']
   release:
-    types: [published]
+    types: [published, released]
 permissions:
   contents: read
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name == 'v2.0.5' && ((github.event.action == 'published' && github.event.release.prerelease) || github.event.action == 'released'))
     name: Install, verify, launch and uninstall 2.0.5
     runs-on: windows-latest
     timeout-minutes: 8
@@ -22,7 +20,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $repo = $env:GITHUB_REPOSITORY
           $all = gh api "repos/$repo/releases" | ConvertFrom-Json
-          $release = $all | Where-Object { $_.tag_name -eq 'v2.0.5' -or ($_.draft -and $_.name -like '*2.0.5*') } | Select-Object -First 1
+          $release = $all | Where-Object { $_.tag_name -eq 'v2.0.5' -and !$_.draft } | Select-Object -First 1
           if (!$release) { throw 'Release 2.0.5 not visible' }
           $hashes = @{
             'SorisomunStudio-2.0.5-x64.msi' = '45836dbffe0d1de93a81af2c325fea5e0be0600c02b92b2bb36480c6638b4d3a'
@@ -62,7 +60,7 @@ jobs:
             }
             $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
             if ($v.ExitCode) { throw 'Signed feed rejected' }
-            if ('${{ github.event_name }}' -eq 'release') {
+            if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
               $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
               if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
               Write-Host 'Live update check passed'
