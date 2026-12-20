@@ -1,0 +1,82 @@
+name: Windows installer check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-windows.yml']
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Install, verify, launch and uninstall 2.0.5
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check release files against known hashes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $all = gh api "repos/$repo/releases" | ConvertFrom-Json
+          $release = $all | Where-Object { $_.tag_name -eq 'v2.0.5' -or ($_.draft -and $_.name -like '*2.0.5*') } | Select-Object -First 1
+          if (!$release) { throw 'Release 2.0.5 not visible' }
+          $hashes = @{
+            'SorisomunStudio-2.0.5-x64.msi' = '45836dbffe0d1de93a81af2c325fea5e0be0600c02b92b2bb36480c6638b4d3a'
+            'latest.txt' = 'cdcf017423f238b18d3fa134e1d55c368cdf5f5b09cb04530e97f42718610f15'
+          }
+          foreach ($file in $hashes.Keys) {
+            $asset = $release.assets | Where-Object name -eq $file
+            if (!$asset) { throw "Missing $file" }
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($asset.id)" > $file
+            if ($LASTEXITCODE -or (Get-FileHash $file).Hash -ne $hashes[$file]) { throw "File check failed $file" }
+            Write-Host "Verified $file"
+          }
+      - name: Exercise the per-user installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi=(Resolve-Path ./SorisomunStudio-2.0.5-x64.msi).Path
+          $reg='HKCU:\Software\SorisomunStudio\Installer'
+          function Invoke-StudioMsi([string]$action, [string]$log) {
+            $process=Start-Process msiexec.exe -ArgumentList @($action,('"' + $msi + '"'),'/qn','/norestart','/l*v',$log) -Wait -PassThru
+            if ($process.ExitCode -notin 0,3010) {
+              Select-String -Path $log -Pattern 'Return value 3|Error [0-9]{4}|LaunchConditions' -Context 6,1
+              throw "MSI failed with $($process.ExitCode)"
+            }
+          }
+          Invoke-StudioMsi /i install.log
+          $app=$null
+          try {
+            $dir=(Get-ItemProperty $reg).InstallDir
+            $exe=Join-Path $dir 'SorisomunStudio.exe'
+            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
+            if ((Get-FileHash $exe).Hash -ne '202ceb7cfde467c7b65708fec5e9566dd5830c9ae395eb67470d9d631c857fdc') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne '7a44e85a8e3ec8a2f8ab962883798eb64d5e62af7813773bb9ffff49d400b189') { throw 'Updater mismatch' }
+            foreach($folder in 'DesktopDirectory','Programs') {
+              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
+              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
+            }
+            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
+            if ($v.ExitCode) { throw 'Signed feed rejected' }
+            if ('${{ github.event_name }}' -eq 'release') {
+              $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
+              if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
+              Write-Host 'Live update check passed'
+            }
+            $app=Start-Process $exe -PassThru
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
+            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-StudioMsi /x uninstall.log
+          }
+          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
+          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
