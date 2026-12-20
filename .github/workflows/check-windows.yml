@@ -7,8 +7,8 @@ permissions:
   contents: read
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name == 'v2.0.5' && ((github.event.action == 'published' && github.event.release.prerelease) || github.event.action == 'released'))
-    name: Install, verify, launch and uninstall 2.0.5
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name == 'v2.0.6' && ((github.event.action == 'published' && github.event.release.prerelease) || github.event.action == 'released'))
+    name: Install, verify, launch and uninstall 2.0.6
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -20,11 +20,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $repo = $env:GITHUB_REPOSITORY
           $all = gh api "repos/$repo/releases" | ConvertFrom-Json
-          $release = $all | Where-Object { $_.tag_name -eq 'v2.0.5' -and !$_.draft } | Select-Object -First 1
-          if (!$release) { throw 'Release 2.0.5 not visible' }
+          $release = $all | Where-Object { $_.tag_name -eq 'v2.0.6' -and !$_.draft } | Select-Object -First 1
+          if (!$release) { throw 'Release 2.0.6 not visible' }
           $hashes = @{
-            'SorisomunStudio-2.0.5-x64.msi' = '45836dbffe0d1de93a81af2c325fea5e0be0600c02b92b2bb36480c6638b4d3a'
-            'latest.txt' = 'cdcf017423f238b18d3fa134e1d55c368cdf5f5b09cb04530e97f42718610f15'
+            'SorisomunStudio-2.0.6-x64.msi' = 'e5f7ebbdf09a27a8ad8f55801864385f0f2c0314f1828da60a5de47049c097e4'
+            'latest.txt' = '4350099783bb93894c0aa9a79f9ca906001bab6624d68e5aea061b7d1cb1d67d'
           }
           foreach ($file in $hashes.Keys) {
             $asset = $release.assets | Where-Object name -eq $file
@@ -33,11 +33,16 @@ jobs:
             if ($LASTEXITCODE -or (Get-FileHash $file).Hash -ne $hashes[$file]) { throw "File check failed $file" }
             Write-Host "Verified $file"
           }
-      - name: Exercise the per-user installation
+          $previous = $all | Where-Object { $_.tag_name -eq 'v2.0.5' -and !$_.draft } | Select-Object -First 1
+          $old = $previous.assets | Where-Object name -eq 'SorisomunStudio-2.0.5-x64.msi'
+          if (!$old) { throw 'Missing 2.0.5 baseline' }
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($old.id)" > baseline.msi
+          if ($LASTEXITCODE -or (Get-FileHash baseline.msi).Hash -ne '45836dbffe0d1de93a81af2c325fea5e0be0600c02b92b2bb36480c6638b4d3a') { throw 'Invalid 2.0.5 baseline' }
+      - name: Test 2.0.5 upgrade, clean installation and removal
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi=(Resolve-Path ./SorisomunStudio-2.0.5-x64.msi).Path
+          $msi=(Resolve-Path ./SorisomunStudio-2.0.6-x64.msi).Path
           $reg='HKCU:\Software\SorisomunStudio\Installer'
           function Invoke-StudioMsi([string]$action, [string]$log) {
             $process=Start-Process msiexec.exe -ArgumentList @($action,('"' + $msi + '"'),'/qn','/norestart','/l*v',$log) -Wait -PassThru
@@ -46,14 +51,104 @@ jobs:
               throw "MSI failed with $($process.ExitCode)"
             }
           }
+          $targetMsi=$msi
+          $msi=(Resolve-Path ./baseline.msi).Path
+          Invoke-StudioMsi /i baseline.log
+          $oldUpdater=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.Update.exe'
+          if ((Get-FileHash $oldUpdater).Hash -ne '7a44e85a8e3ec8a2f8ab962883798eb64d5e62af7813773bb9ffff49d400b189') { throw 'Baseline helper mismatch' }
+          $msi=$targetMsi
+          $verify=Start-Process $oldUpdater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -Wait -PassThru
+          if ($verify.ExitCode) { throw '2.0.5 rejected the 2.0.6 package' }
+          if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
+            for ($i=0; $i -lt 5; $i++) {
+              $offer=Start-Process $oldUpdater -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput offer.txt
+              if (!$offer.ExitCode -and (Get-Content offer.txt -Raw).Trim() -match '^SORISOMUN_UPDATE_V1\s+AVAILABLE\s+2\.0\.6
+          $app=$null
+          try {
+            $dir=(Get-ItemProperty $reg).InstallDir
+            $exe=Join-Path $dir 'SorisomunStudio.exe'
+            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
+            if ((Get-FileHash $exe).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Updater mismatch' }
+            foreach($folder in 'DesktopDirectory','Programs') {
+              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
+              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
+            }
+            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
+            if ($v.ExitCode) { throw 'Signed feed rejected' }
+            if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
+              $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
+              if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
+              Write-Host 'Live update check passed'
+            }
+            $app=Start-Process $exe -PassThru
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
+            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-StudioMsi /x uninstall.log
+          }
+          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
+          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
+) { break }
+              Start-Sleep -Seconds 6
+            }
+            if ($i -eq 5) { throw '2.0.5 did not detect 2.0.6' }
+            $get=Start-Process $oldUpdater -ArgumentList @('--prepare','2.0.6') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput prepare.txt
+            if ($get.ExitCode -or (Get-Content prepare.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+PREPARED\s+2\.0\.6\s+[0-9a-f]{32}
+          $app=$null
+          try {
+            $dir=(Get-ItemProperty $reg).InstallDir
+            $exe=Join-Path $dir 'SorisomunStudio.exe'
+            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
+            if ((Get-FileHash $exe).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Updater mismatch' }
+            foreach($folder in 'DesktopDirectory','Programs') {
+              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
+              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
+            }
+            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
+            if ($v.ExitCode) { throw 'Signed feed rejected' }
+            if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
+              $check=Start-Process $updater -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput reply.txt
+              if ($check.ExitCode -or (Get-Content reply.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+CURRENT$') { throw 'Live update check failed' }
+              Write-Host 'Live update check passed'
+            }
+            $app=Start-Process $exe -PassThru
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
+            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-StudioMsi /x uninstall.log
+          }
+          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
+          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
+) { throw 'Live 2.0.6 download failed' }
+            Write-Host 'Live 2.0.5 detected and downloaded 2.0.6'
+          }
+          Invoke-StudioMsi /i upgrade.log
+          if ((Get-FileHash $oldUpdater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Upgrade did not replace updater' }
+          $upgraded=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.exe'
+          if ((Get-FileHash $upgraded).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'Upgrade did not replace app' }
+          Write-Host 'Verified upgrade from 2.0.5 to 2.0.6'
+          Invoke-StudioMsi /x remove-upgrade.log
+          if ((Test-Path $upgraded) -or (Test-Path $oldUpdater) -or (Test-Path $reg)) { throw 'Upgrade removal incomplete' }
           Invoke-StudioMsi /i install.log
           $app=$null
           try {
             $dir=(Get-ItemProperty $reg).InstallDir
             $exe=Join-Path $dir 'SorisomunStudio.exe'
             $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
-            if ((Get-FileHash $exe).Hash -ne '202ceb7cfde467c7b65708fec5e9566dd5830c9ae395eb67470d9d631c857fdc') { throw 'App mismatch' }
-            if ((Get-FileHash $updater).Hash -ne '7a44e85a8e3ec8a2f8ab962883798eb64d5e62af7813773bb9ffff49d400b189') { throw 'Updater mismatch' }
+            if ((Get-FileHash $exe).Hash -ne 'b52fad404f50ba0c68b8a139e492ae41fa9abf89907c0edc8dece46fc9e1b7b3') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'f7b6dc16ee3a820f0889fa22234ae3ec43e3ee5734f633c4391710942da5ad09') { throw 'Updater mismatch' }
             foreach($folder in 'DesktopDirectory','Programs') {
               $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
               if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
