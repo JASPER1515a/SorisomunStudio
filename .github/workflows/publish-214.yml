@@ -1,0 +1,131 @@
+name: Check Studio 2.1.4
+on:
+  push:
+    branches: ['release/2.1.4']
+    paths: ['.github/workflows/publish-214.yml', 'assemble.py', 'Studio-2.1.4.delta.zip']
+permissions:
+  contents: read
+concurrency: sorisomun-studio-214-release
+jobs:
+  validate:
+    if: github.repository == 'JASPER1515a/SorisomunStudio'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Assemble release files and check SHA-256 against signed distribution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          gh release download v2.1.3 --repo "$env:GITHUB_REPOSITORY" -p 'SorisomunStudio-2.1.3-x64.msi' -O baseline.msi
+          if ($LASTEXITCODE) { throw 'Baseline MSI not available' }
+          gh release download v2.1.3 --repo "$env:GITHUB_REPOSITORY" -p 'default.html' -O baseline.html
+          if ($LASTEXITCODE) { throw 'Baseline manual not available' }
+          python -X utf8 assemble.py
+          if ($LASTEXITCODE) { throw 'Release file verification failed' }
+      - name: Test 2.1.3 upgrade and clean installation, then verify music service
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi=(Resolve-Path ./SorisomunStudio-2.1.4-x64.msi).Path
+          $reg='HKCU:\Software\SorisomunStudio\Installer'
+          function Invoke-StudioMsi([string]$action, [string]$log) {
+            $process=Start-Process msiexec.exe -ArgumentList @($action,('"' + $msi + '"'),'/qn','/norestart','/l*v',$log) -Wait -PassThru
+            if ($process.ExitCode -notin 0,3010) {
+              Select-String -Path $log -Pattern 'Return value 3|Error [0-9]{4}|LaunchConditions' -Context 6,1
+              throw "MSI failed with $($process.ExitCode)"
+            }
+          }
+          $targetMsi=$msi
+          $msi=(Resolve-Path ./baseline.msi).Path
+          Invoke-StudioMsi /i baseline.log
+          $oldUpdater=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.Update.exe'
+          if ((Get-FileHash $oldUpdater).Hash -ne 'c2c6e75e9e37a541ae9d2f22ad01ca0c39cfbdd0271341299b670076a05c13d7') { throw 'Baseline helper mismatch' }
+          $msi=$targetMsi
+          $verify=Start-Process $oldUpdater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -Wait -PassThru
+          if ($verify.ExitCode) { throw '2.1.3 rejected the 2.1.4 package' }
+          Invoke-StudioMsi /i upgrade.log
+          if ((Get-FileHash $oldUpdater).Hash -ne 'a9ce559c1f718c2d01fba93dec666eac97ab9cae32d345606e9f331434877ca3') { throw 'Upgrade did not replace updater' }
+          $upgraded=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.exe'
+          if ((Get-FileHash $upgraded).Hash -ne '3a770c517cb19c41636420ef3c7b5e5a2352a62262fa9f732ba03100d2609fe7') { throw 'Upgrade did not replace app' }
+          Write-Host 'Verified upgrade from 2.1.3 to 2.1.4'
+          Invoke-StudioMsi /x remove-upgrade.log
+          if ((Test-Path $upgraded) -or (Test-Path $oldUpdater) -or (Test-Path $reg)) { throw 'Upgrade removal incomplete' }
+          Invoke-StudioMsi /i install.log
+          $app=$null
+          try {
+            $dir=(Get-ItemProperty $reg).InstallDir
+            $exe=Join-Path $dir 'SorisomunStudio.exe'
+            $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
+            if ((Get-FileHash $exe).Hash -ne '3a770c517cb19c41636420ef3c7b5e5a2352a62262fa9f732ba03100d2609fe7') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'a9ce559c1f718c2d01fba93dec666eac97ab9cae32d345606e9f331434877ca3') { throw 'Updater mismatch' }
+            foreach($folder in 'DesktopDirectory','Programs') {
+              $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
+              if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
+            }
+            $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
+            if ($v.ExitCode) { throw 'Signed feed rejected' }
+            Copy-Item -LiteralPath $exe -Destination ./SorisomunStudio_2.1.4_Creator.exe
+            $app=Start-Process $exe -PassThru
+            $seen=Join-Path $env:LOCALAPPDATA 'SorisomunStudio\seen-release.txt'
+            for ($attempt=0; $attempt -lt 45; $attempt++) {
+              if ($app.HasExited -or ((Test-Path $seen) -and (Get-Content $seen -Raw -ErrorAction SilentlyContinue) -eq '2.1.4')) { break }
+              Start-Sleep -Seconds 1
+            }
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
+            Write-Host "Opened $($app.MainWindowTitle)"
+            if (!(Test-Path $seen) -or (Get-Content $seen -Raw).Trim() -ne '2.1.4') { throw 'First launch release notes were not displayed' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
+            if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
+          } finally {
+            if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-StudioMsi /x uninstall.log
+          }
+          if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
+          Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
+      - name: Resolve an online song with the verified 2.1.4 application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($url in 'https://music.youtube.com/', 'https://lrclib.net/api/search?q=Through%20the%20night&artist_name=IU') {
+            try { $response=Invoke-WebRequest -Uri $url -TimeoutSec 20 -SkipHttpErrorCheck
+            Write-Host "$(([Uri]$url).Host) HTTP $($response.StatusCode)" } catch { Write-Warning "$(([Uri]$url).Host) unavailable" }
+          }
+          @'
+          using System;
+          using System.Net;
+          using Sori;
+          class Check {
+            static int Main(string[] args) {
+              ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+              try {
+                var catalog = new Catalog();
+                var songs = catalog.Songs("https://music.youtube.com/watch?v="+args[0], "", 0);
+                Console.WriteLine("Song matches: "+songs.Count);
+                if (songs.Count!=1) return 1;
+                var track=songs[0];
+                Console.WriteLine("Duration (ms): "+track.Duration+", lyrics endpoint: "+(!String.IsNullOrEmpty(track.BrowseId)));
+                var result=catalog.Resolve(track,0,s=>Console.WriteLine("Secondary lookup requested"),()=>true);
+                if (result.Count==0) return 2;
+                Console.WriteLine("Timed lines: "+result[0].Timed.Count+" via "+result[0].Source);
+                return result[0].Timed.Count>0 ? 0 : 3;
+              } catch (Exception e) {
+                Console.WriteLine(e.GetType().Name+" "+e.Message+" "+e.Data["yt-diagnostic"]);
+                Console.WriteLine("Plain match retained: "+(e.Data["plain-match"]!=null));
+                return 4;
+              }
+            }
+          }
+          '@ | Set-Content Check.cs -Encoding utf8
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:SorisomunStudio_2.1.4_Creator.exe /out:Check.exe Check.cs
+          if ($LASTEXITCODE) { throw 'Could not build the test' }
+          & .\Check.exe NnRjwEhFU70
+          if ($LASTEXITCODE) { throw 'No timed result from the live service' }
