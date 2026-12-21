@@ -7,8 +7,8 @@ permissions:
   contents: read
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name == 'v2.1.3' && ((github.event.action == 'published' && github.event.release.prerelease) || github.event.action == 'released'))
-    name: Install, verify, launch and uninstall 2.1.3
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name == 'v2.1.4' && ((github.event.action == 'published' && github.event.release.prerelease) || github.event.action == 'released'))
+    name: Install, verify, launch and uninstall 2.1.4
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -20,12 +20,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $repo = $env:GITHUB_REPOSITORY
           $all = gh api "repos/$repo/releases" | ConvertFrom-Json
-          $release = $all | Where-Object { $_.tag_name -eq 'v2.1.3' -and !$_.draft } | Select-Object -First 1
-          if (!$release) { throw 'Release 2.1.3 not visible' }
+          $release = $all | Where-Object { $_.tag_name -eq 'v2.1.4' -and !$_.draft } | Select-Object -First 1
+          if (!$release) { throw 'Release 2.1.4 not visible' }
           $hashes = @{
-            'default.html' = '80db35559d74f675799337e95215dbce1b6cd754243e240ec19ad2772dffa351'
-            'SorisomunStudio-2.1.3-x64.msi' = '48782e14954ec75939d5df1c28dcf28beedcf931136b00027afb82493d0b3172'
-            'latest.txt' = 'de9d1f16259c71057170c4e014157f3ff016fa449e362560a4ddd45363eb08de'
+            'default.html' = 'f51b4b98de89f34b65f611f3a2e157a15dadd791f254e690057d5e20a4ca3a57'
+            'SorisomunStudio-2.1.4-x64.msi' = '57beca1e89b80ad9a52230e9f41e433f802e19fbd8ea4af110e84d26d9e717ad'
+            'latest.txt' = 'b481a9c4c6c33841d3a983017e0288ca2764ac77b4d77f5e357d3bf81523b0a9'
           }
           foreach ($file in $hashes.Keys) {
             $asset = $release.assets | Where-Object name -eq $file
@@ -34,16 +34,16 @@ jobs:
             if ($LASTEXITCODE -or (Get-FileHash $file).Hash -ne $hashes[$file]) { throw "File check failed $file" }
             Write-Host "Verified $file"
           }
-          $previous = $all | Where-Object { $_.tag_name -eq 'v2.0.8' -and !$_.draft } | Select-Object -First 1
-          $old = $previous.assets | Where-Object name -eq 'SorisomunStudio-2.0.8-x64.msi'
-          if (!$old) { throw 'Missing 2.0.8 baseline' }
+          $previous = $all | Where-Object { $_.tag_name -eq 'v2.1.3' -and !$_.draft } | Select-Object -First 1
+          $old = $previous.assets | Where-Object name -eq 'SorisomunStudio-2.1.3-x64.msi'
+          if (!$old) { throw 'Missing 2.1.3 baseline' }
           gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($old.id)" > baseline.msi
-          if ($LASTEXITCODE -or (Get-FileHash baseline.msi).Hash -ne 'c55896306e6046eb8ea62d962616f54bf1cedfad0e0b7fb93d04dabd4b70bc94') { throw 'Invalid 2.0.8 baseline' }
-      - name: Test 2.0.8 upgrade, clean installation and removal
+          if ($LASTEXITCODE -or (Get-FileHash baseline.msi).Hash -ne '48782e14954ec75939d5df1c28dcf28beedcf931136b00027afb82493d0b3172') { throw 'Invalid 2.1.3 baseline' }
+      - name: Test 2.1.3 upgrade, clean installation and removal
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi=(Resolve-Path ./SorisomunStudio-2.1.3-x64.msi).Path
+          $msi=(Resolve-Path ./SorisomunStudio-2.1.4-x64.msi).Path
           $reg='HKCU:\Software\SorisomunStudio\Installer'
           function Invoke-StudioMsi([string]$action, [string]$log) {
             $process=Start-Process msiexec.exe -ArgumentList @($action,('"' + $msi + '"'),'/qn','/norestart','/l*v',$log) -Wait -PassThru
@@ -56,26 +56,26 @@ jobs:
           $msi=(Resolve-Path ./baseline.msi).Path
           Invoke-StudioMsi /i baseline.log
           $oldUpdater=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.Update.exe'
-          if ((Get-FileHash $oldUpdater).Hash -ne 'b4890a4896aae246b0744442fcfc14d97d6eb3ae73fdda4fc9c990fa9dcfb04e') { throw 'Baseline helper mismatch' }
+          if ((Get-FileHash $oldUpdater).Hash -ne 'c2c6e75e9e37a541ae9d2f22ad01ca0c39cfbdd0271341299b670076a05c13d7') { throw 'Baseline helper mismatch' }
           $msi=$targetMsi
           $verify=Start-Process $oldUpdater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -Wait -PassThru
-          if ($verify.ExitCode) { throw '2.0.8 rejected the 2.1.3 package' }
+          if ($verify.ExitCode) { throw '2.1.3 rejected the 2.1.4 package' }
           if ('${{ github.event.action }}' -eq 'released' -or '${{ github.event_name }}' -eq 'workflow_dispatch') {
             for ($i=0; $i -lt 5; $i++) {
               $offer=Start-Process $oldUpdater -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput offer.txt
-              if (!$offer.ExitCode -and (Get-Content offer.txt -Raw).Trim() -match '^SORISOMUN_UPDATE_V1\s+AVAILABLE\s+2\.1\.3$') { break }
+              if (!$offer.ExitCode -and (Get-Content offer.txt -Raw).Trim() -match '^SORISOMUN_UPDATE_V1\s+AVAILABLE\s+2\.1\.4$') { break }
               Start-Sleep -Seconds 6
             }
-            if ($i -eq 5) { throw '2.0.8 did not detect 2.1.3' }
-            $get=Start-Process $oldUpdater -ArgumentList @('--prepare','2.1.3') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput prepare.txt
-            if ($get.ExitCode -or (Get-Content prepare.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+PREPARED\s+2\.1\.3\s+[0-9a-f]{32}$') { throw 'Live 2.1.3 download failed' }
-            Write-Host 'Live 2.0.8 detected and downloaded 2.1.3'
+            if ($i -eq 5) { throw '2.1.3 did not detect 2.1.4' }
+            $get=Start-Process $oldUpdater -ArgumentList @('--prepare','2.1.4') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput prepare.txt
+            if ($get.ExitCode -or (Get-Content prepare.txt -Raw).Trim() -notmatch '^SORISOMUN_UPDATE_V1\s+PREPARED\s+2\.1\.4\s+[0-9a-f]{32}$') { throw 'Live 2.1.4 download failed' }
+            Write-Host 'Live 2.1.3 detected and downloaded 2.1.4'
           }
           Invoke-StudioMsi /i upgrade.log
-          if ((Get-FileHash $oldUpdater).Hash -ne 'c2c6e75e9e37a541ae9d2f22ad01ca0c39cfbdd0271341299b670076a05c13d7') { throw 'Upgrade did not replace updater' }
+          if ((Get-FileHash $oldUpdater).Hash -ne 'a9ce559c1f718c2d01fba93dec666eac97ab9cae32d345606e9f331434877ca3') { throw 'Upgrade did not replace updater' }
           $upgraded=Join-Path (Get-ItemProperty $reg).InstallDir 'SorisomunStudio.exe'
-          if ((Get-FileHash $upgraded).Hash -ne 'aa4f25021c9688284c4fe505261cdc88897bc929f2f9644c411848a39c3841b9') { throw 'Upgrade did not replace app' }
-          Write-Host 'Verified upgrade from 2.0.8 to 2.1.3'
+          if ((Get-FileHash $upgraded).Hash -ne '3a770c517cb19c41636420ef3c7b5e5a2352a62262fa9f732ba03100d2609fe7') { throw 'Upgrade did not replace app' }
+          Write-Host 'Verified upgrade from 2.1.3 to 2.1.4'
           Invoke-StudioMsi /x remove-upgrade.log
           if ((Test-Path $upgraded) -or (Test-Path $oldUpdater) -or (Test-Path $reg)) { throw 'Upgrade removal incomplete' }
           Invoke-StudioMsi /i install.log
@@ -84,8 +84,8 @@ jobs:
             $dir=(Get-ItemProperty $reg).InstallDir
             $exe=Join-Path $dir 'SorisomunStudio.exe'
             $updater=Join-Path $dir 'SorisomunStudio.Update.exe'
-            if ((Get-FileHash $exe).Hash -ne 'aa4f25021c9688284c4fe505261cdc88897bc929f2f9644c411848a39c3841b9') { throw 'App mismatch' }
-            if ((Get-FileHash $updater).Hash -ne 'c2c6e75e9e37a541ae9d2f22ad01ca0c39cfbdd0271341299b670076a05c13d7') { throw 'Updater mismatch' }
+            if ((Get-FileHash $exe).Hash -ne '3a770c517cb19c41636420ef3c7b5e5a2352a62262fa9f732ba03100d2609fe7') { throw 'App mismatch' }
+            if ((Get-FileHash $updater).Hash -ne 'a9ce559c1f718c2d01fba93dec666eac97ab9cae32d345606e9f331434877ca3') { throw 'Updater mismatch' }
             foreach($folder in 'DesktopDirectory','Programs') {
               $link=Join-Path ([Environment]::GetFolderPath($folder)) '소리소문 스튜디오.lnk'
               if (!(Test-Path $link)) { throw "Missing shortcut $folder" }
@@ -100,13 +100,13 @@ jobs:
             $app=Start-Process $exe -PassThru
             $seen=Join-Path $env:LOCALAPPDATA 'SorisomunStudio\seen-release.txt'
             for ($attempt=0; $attempt -lt 45; $attempt++) {
-              if ($app.HasExited -or ((Test-Path $seen) -and (Get-Content $seen -Raw -ErrorAction SilentlyContinue) -eq '2.1.3')) { break }
+              if ($app.HasExited -or ((Test-Path $seen) -and (Get-Content $seen -Raw -ErrorAction SilentlyContinue) -eq '2.1.4')) { break }
               Start-Sleep -Seconds 1
             }
             $app.Refresh()
             if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Studio did not open' }
             Write-Host "Opened $($app.MainWindowTitle)"
-            if (!(Test-Path $seen) -or (Get-Content $seen -Raw).Trim() -ne '2.1.3') { throw 'First launch release notes were not displayed' }
+            if (!(Test-Path $seen) -or (Get-Content $seen -Raw).Trim() -ne '2.1.4') { throw 'First launch release notes were not displayed' }
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Studio did not shut down' }
             if ($app.ExitCode -ne 0) { throw 'Unexpected install request' }
             $firstStamp=(Get-Item $seen).LastWriteTimeUtc
@@ -116,7 +116,7 @@ jobs:
             if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Second launch failed' }
             if ((Get-Item $seen).LastWriteTimeUtc -ne $firstStamp) { throw 'Notes repeated on second launch' }
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000) -or $app.ExitCode -ne 0) { throw 'Second launch close failed' }
-            Write-Host 'Verified first and second launch of 2.1.3'
+            Write-Host 'Verified first and second launch of 2.1.4'
           } finally {
             if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
             Invoke-StudioMsi /x uninstall.log

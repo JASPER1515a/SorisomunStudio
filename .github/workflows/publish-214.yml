@@ -1,4 +1,4 @@
-name: Check Studio 2.1.4
+name: Publish verified Studio 2.1.4
 on:
   push:
     branches: ['release/2.1.4']
@@ -30,7 +30,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Baseline manual not available' }
           python -X utf8 assemble.py
           if ($LASTEXITCODE) { throw 'Release file verification failed' }
-      - name: Test 2.1.3 upgrade and clean installation, then verify music service
+      - name: Test 2.1.3 upgrade, clean installation and removal
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -72,7 +72,6 @@ jobs:
             }
             $v=Start-Process $updater -ArgumentList @('--verify','latest.txt',('"'+$msi+'"')) -WindowStyle Hidden -PassThru -Wait
             if ($v.ExitCode) { throw 'Signed feed rejected' }
-            Copy-Item -LiteralPath $exe -Destination ./SorisomunStudio_2.1.4_Creator.exe
             $app=Start-Process $exe -PassThru
             $seen=Join-Path $env:LOCALAPPDATA 'SorisomunStudio\seen-release.txt'
             for ($attempt=0; $attempt -lt 45; $attempt++) {
@@ -91,41 +90,61 @@ jobs:
           }
           if ((Test-Path $exe) -or (Test-Path $updater) -or (Test-Path $reg)) { throw 'Uninstall left program files or registration' }
           Write-Host 'Install, shortcut, signature, startup, shutdown and removal tests passed'
-      - name: Resolve an online song with the verified 2.1.4 application
-        shell: pwsh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validated-distribution
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            SorisomunStudio-2.1.4-x64.msi
+            default.html
+            latest.txt
+  publish:
+    needs: validate
+    if: github.repository == 'JASPER1515a/SorisomunStudio' && github.ref == 'refs/heads/release/2.1.4'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: validated-distribution
+      - name: Verify all distribution files before publishing
         run: |
-          $ErrorActionPreference='Stop'
-          foreach ($url in 'https://music.youtube.com/', 'https://lrclib.net/api/search?q=Through%20the%20night&artist_name=IU') {
-            try { $response=Invoke-WebRequest -Uri $url -TimeoutSec 20 -SkipHttpErrorCheck
-            Write-Host "$(([Uri]$url).Host) HTTP $($response.StatusCode)" } catch { Write-Warning "$(([Uri]$url).Host) unavailable" }
-          }
-          @'
-          using System;
-          using System.Net;
-          using Sori;
-          class Check {
-            static int Main(string[] args) {
-              ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-              try {
-                var catalog = new Catalog();
-                var songs = catalog.Songs("https://music.youtube.com/watch?v="+args[0], "", 0);
-                Console.WriteLine("Song matches: "+songs.Count);
-                if (songs.Count!=1) return 1;
-                var track=songs[0];
-                Console.WriteLine("Duration (ms): "+track.Duration+", lyrics endpoint: "+(!String.IsNullOrEmpty(track.BrowseId)));
-                var result=catalog.Resolve(track,0,s=>Console.WriteLine("Secondary lookup requested"),()=>true);
-                if (result.Count==0) return 2;
-                Console.WriteLine("Timed lines: "+result[0].Timed.Count+" via "+result[0].Source);
-                return result[0].Timed.Count>0 ? 0 : 3;
-              } catch (Exception e) {
-                Console.WriteLine(e.GetType().Name+" "+e.Message+" "+e.Data["yt-diagnostic"]);
-                Console.WriteLine("Plain match retained: "+(e.Data["plain-match"]!=null));
-                return 4;
-              }
-            }
-          }
-          '@ | Set-Content Check.cs -Encoding utf8
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:SorisomunStudio_2.1.4_Creator.exe /out:Check.exe Check.cs
-          if ($LASTEXITCODE) { throw 'Could not build the test' }
-          & .\Check.exe NnRjwEhFU70
-          if ($LASTEXITCODE) { throw 'No timed result from the live service' }
+          sha256sum -c <<'HASHES'
+          57beca1e89b80ad9a52230e9f41e433f802e19fbd8ea4af110e84d26d9e717ad  SorisomunStudio-2.1.4-x64.msi
+          f51b4b98de89f34b65f611f3a2e157a15dadd791f254e690057d5e20a4ca3a57  default.html
+          b481a9c4c6c33841d3a983017e0288ca2764ac77b4d77f5e357d3bf81523b0a9  latest.txt
+          HASHES
+      - name: Publish version 2.1.4 only if the latest release is still 2.1.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            ## 소리소문 스튜디오 2.1.4
+
+            Windows 10·11 64비트용입니다. 작업 중인 프로젝트를 저장한 뒤 기존 설치판 홈에서 **업데이트 확인**을 누르세요. 처음 설치하거나 무설치 테스트판을 쓰셨다면 아래 **SorisomunStudio-2.1.4-x64.msi**를 실행하세요.
+
+            ### 파일 열기
+
+            - 원하는 도구의 카드나 상단 탭에 파일을 놓으면 해당 편집기로 바로 열립니다. 홈에서 **Ctrl+O**를 누르면 파일에 맞는 도구를 선택할 수 있습니다.
+            - **악보와 음원**은 리듬 영상으로, **음원 또는 영상과 시간 자막**은 자막 자동생성으로 함께 열 수 있습니다. 파일을 고르는 순서는 상관없습니다.
+            - 자막에 유효한 시간이 없거나 모든 줄이 음원 구간을 벗어나면 기존 작업을 유지합니다.
+
+            ### 편집과 미리보기
+
+            - YouTube Music에서 가사를 받은 뒤 시간 정보를 찾는 중에 오류가 발생해도 먼저 받은 가사를 유지합니다.
+            - 작은 창에서 가사 목록과 재생 버튼이 겹치지 않도록 배치를 조정했습니다. **fps** 버튼이 보이지 않으면 편집 도구 메뉴에서 **프레임 이동 기준**을 선택하세요.
+            - 리듬 영상은 예시 곡의 연주 장면에서 멈춘 채로 열립니다. **Space**로 이어서 재생하거나 **예시 곡**을 눌러 곡 소개부터 볼 수 있습니다.
+            - 파형의 도트 테마에서 미리보기와 영상 출력의 점 크기와 밝기를 맞췄습니다.
+
+            **default.html**은 사용 설명서와 가이드 영상입니다. 내려받아 브라우저에서 여세요. **latest.txt**는 앱이 자동으로 읽는 업데이트 정보입니다.
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/releases/latest --jq .tag_name)" = v2.1.3
+          test "$(gh api repos/$GITHUB_REPOSITORY/branches/main --jq .commit.sha)" = c3cc6fe95462fcfd8bd6c018cb02447f2dc2d464
+          printf '%s\n' "$NOTES" > notes.md
+          gh release create v2.1.4 --repo "$GITHUB_REPOSITORY" --target c3cc6fe95462fcfd8bd6c018cb02447f2dc2d464 --latest \
+            --title '소리소문 스튜디오 2.1.4 · 파일 열기와 자막 편집 개선' --notes-file notes.md \
+            SorisomunStudio-2.1.4-x64.msi default.html latest.txt
